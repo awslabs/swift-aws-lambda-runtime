@@ -45,31 +45,72 @@ extension Deployer {
         "swift-aws-lambda-runtime-\(region)-\(accountId)"
     }
 
-    /// Ensures the S3 deployment bucket exists. If the bucket does not exist, it is created.
+    /// Ensures the S3 deployment bucket exists and is owned by `expectedOwner`. If the bucket does
+    /// not exist, it is created.
+    ///
     /// - Parameters:
     ///   - bucket: The bucket name.
+    ///   - expectedOwner: The account ID that must own the bucket (the caller's account).
     ///   - region: The AWS region for the bucket.
     ///   - s3Client: The S3 client to use.
     ///   - verbose: Whether to emit verbose progress output.
-    func ensureBucketExists(bucket: String, region: Region, using s3Client: S3, verbose: Bool) async throws {
+    func ensureBucketExists(
+        bucket: String,
+        expectedOwner: String,
+        region: Region,
+        using s3Client: S3,
+        verbose: Bool
+    ) async throws {
         if verbose {
             print("[verbose] Checking if deployment bucket '\(bucket)' exists...")
         }
 
         do {
-            _ = try await s3Client.headBucket(S3.HeadBucketRequest(bucket: bucket))
+            _ = try await s3Client.headBucket(
+                S3.HeadBucketRequest(bucket: bucket, expectedBucketOwner: expectedOwner)
+            )
             if verbose {
-                print("[verbose] Deployment bucket '\(bucket)' exists")
+                print("[verbose] Deployment bucket '\(bucket)' exists and is owned by account \(expectedOwner)")
             }
-        } catch let error as S3ErrorType where error.context?.responseCode == .notFound {
-            // Bucket does not exist, create it
-            try await createBucket(bucket: bucket, region: region, using: s3Client, verbose: verbose)
-        } catch let error as AWSResponseError where error.context?.responseCode == .notFound {
-            // Bucket does not exist (fallback for unrecognized error codes)
-            try await createBucket(bucket: bucket, region: region, using: s3Client, verbose: verbose)
-        } catch let error as AWSRawError where error.context.responseCode == .notFound {
-            // Bucket does not exist (fallback for HEAD responses with no body)
-            try await createBucket(bucket: bucket, region: region, using: s3Client, verbose: verbose)
+        } catch {
+            switch Self.headBucketOutcome(of: error) {
+            case .notFound:
+                // Bucket does not exist, create it
+                try await createBucket(bucket: bucket, region: region, using: s3Client, verbose: verbose)
+            case .forbidden:
+                // The bucket exists but is not owned by this account (or this account cannot access it)
+                throw DeployerErrors.deploymentBucketNotOwned(bucket: bucket, expectedOwner: expectedOwner)
+            case .other:
+                throw error
+            }
+        }
+    }
+
+    enum HeadBucketOutcome {
+        case notFound
+        case forbidden
+        case other
+    }
+
+    /// Classifies a failed `HeadBucket` call by its HTTP status, whichever Soto error type wraps it.
+    static func headBucketOutcome(of error: any Error) -> HeadBucketOutcome {
+        switch error {
+        case let error as any AWSErrorType:
+            // S3ErrorType, AWSResponseError and AWSClientError
+            return outcome(for: error.context?.responseCode.code)
+        case let error as AWSRawError:
+            // HEAD responses have no body, so Soto can report them as raw errors
+            return outcome(for: error.context.responseCode.code)
+        default:
+            return .other
+        }
+    }
+
+    private static func outcome(for statusCode: UInt?) -> HeadBucketOutcome {
+        switch statusCode {
+        case 404: .notFound
+        case 403: .forbidden
+        default: .other
         }
     }
 
@@ -108,21 +149,37 @@ extension Deployer {
     ///   - bucket: The bucket to upload to.
     ///   - key: The object key.
     ///   - data: The ZIP archive data.
+    ///   - expectedOwner: The account ID that must own the bucket; S3 rejects the upload otherwise.
     ///   - s3Client: The S3 client to use.
     ///   - verbose: Whether to emit verbose progress output.
-    func uploadToS3(bucket: String, key: String, data: Data, using s3Client: S3, verbose: Bool) async throws {
+    /// - Returns: The version ID of the uploaded object, or `nil` when the bucket is not versioned.
+    @discardableResult
+    func uploadToS3(
+        bucket: String,
+        key: String,
+        data: Data,
+        expectedOwner: String,
+        using s3Client: S3,
+        verbose: Bool
+    ) async throws -> String? {
         if verbose {
             let sizeMB = Double(data.count) / (1024 * 1024)
             print("[verbose] Uploading archive to s3://\(bucket)/\(key) (\(Self.oneDecimal(sizeMB)) MB)...")
         }
 
-        let request = S3.PutObjectRequest(body: AWSHTTPBody(bytes: data), bucket: bucket, key: key)
+        let request = S3.PutObjectRequest(
+            body: AWSHTTPBody(bytes: data),
+            bucket: bucket,
+            expectedBucketOwner: expectedOwner,
+            key: key
+        )
 
         do {
-            _ = try await s3Client.putObject(request)
+            let response = try await s3Client.putObject(request)
             if verbose {
                 print("[verbose] Upload to S3 completed successfully")
             }
+            return response.versionId
         } catch let error as S3ErrorType {
             throw DeployerErrors.awsAPIError(
                 service: "S3",
@@ -137,14 +194,21 @@ extension Deployer {
     /// - Parameters:
     ///   - bucket: The bucket containing the object.
     ///   - key: The object key to delete.
+    ///   - expectedOwner: The account ID that must own the bucket; S3 rejects the delete otherwise.
     ///   - s3Client: The S3 client to use.
     ///   - verbose: Whether to emit verbose progress output.
-    func deleteFromS3(bucket: String, key: String, using s3Client: S3, verbose: Bool) async throws {
+    func deleteFromS3(
+        bucket: String,
+        key: String,
+        expectedOwner: String,
+        using s3Client: S3,
+        verbose: Bool
+    ) async throws {
         if verbose {
             print("[verbose] Cleaning up staged object s3://\(bucket)/\(key)...")
         }
 
-        let request = S3.DeleteObjectRequest(bucket: bucket, key: key)
+        let request = S3.DeleteObjectRequest(bucket: bucket, expectedBucketOwner: expectedOwner, key: key)
 
         do {
             _ = try await s3Client.deleteObject(request)

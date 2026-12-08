@@ -180,6 +180,9 @@ let package = Package(
             dependencies: [
                 .byName(name: "AWSLambdaPluginHelper"),
                 .product(name: "Logging", package: "swift-log"),
+                .product(name: "SotoCore", package: "soto-core"),
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
             ],
             swiftSettings: defaultSwiftSettings,
         ),

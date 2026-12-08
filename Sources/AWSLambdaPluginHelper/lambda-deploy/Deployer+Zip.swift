@@ -86,6 +86,7 @@ extension Deployer {
         // Determine upload strategy
         var s3Bucket: String? = nil
         var s3Key: String? = nil
+        var s3ObjectVersion: String? = nil
 
         if !Self.shouldUploadDirectly(archiveSize: archiveSize) {
             // Stage to S3
@@ -94,14 +95,16 @@ extension Deployer {
             s3Key = "\(functionName)/\(functionName).zip"
             try await ensureBucketExists(
                 bucket: bucketName,
+                expectedOwner: accountId,
                 region: region,
                 using: s3Client,
                 verbose: configuration.verboseLogging
             )
-            try await uploadToS3(
+            s3ObjectVersion = try await uploadToS3(
                 bucket: bucketName,
                 key: s3Key!,
                 data: zipData,
+                expectedOwner: accountId,
                 using: s3Client,
                 verbose: configuration.verboseLogging
             )
@@ -130,6 +133,7 @@ extension Deployer {
                     role: roleArn,
                     bucket: bucket,
                     key: key,
+                    objectVersion: s3ObjectVersion,
                     using: lambdaClient,
                     verbose: configuration.verboseLogging
                 )
@@ -164,6 +168,7 @@ extension Deployer {
                     name: functionName,
                     bucket: bucket,
                     key: key,
+                    objectVersion: s3ObjectVersion,
                     using: lambdaClient,
                     verbose: configuration.verboseLogging
                 )
@@ -183,6 +188,7 @@ extension Deployer {
             try await deleteFromS3(
                 bucket: bucket,
                 key: key,
+                expectedOwner: accountId,
                 using: s3Client,
                 verbose: configuration.verboseLogging
             )

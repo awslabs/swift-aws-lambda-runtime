@@ -56,6 +56,7 @@ extension Deployer {
     ///   - zipData: ZIP archive data for direct upload.
     ///   - bucket: The S3 bucket of the deployment package.
     ///   - key: The S3 key of the deployment package.
+    ///   - objectVersion: The version of the staged S3 object to deploy, when the bucket is versioned.
     ///   - imageUri: An ECR image reference (`<repo>@<digest>`); when set, an Image function is created.
     ///   - lambdaClient: The Lambda client to use for the API call.
     ///   - verbose: Whether to emit verbose progress output.
@@ -68,6 +69,7 @@ extension Deployer {
         zipData: Data? = nil,
         bucket: String? = nil,
         key: String? = nil,
+        objectVersion: String? = nil,
         imageUri: String? = nil,
         using lambdaClient: Lambda,
         verbose: Bool
@@ -103,7 +105,7 @@ extension Deployer {
             if let zipData {
                 code = Lambda.FunctionCode(zipFile: .data(zipData))
             } else {
-                code = Lambda.FunctionCode(s3Bucket: bucket, s3Key: key)
+                code = Lambda.FunctionCode(s3Bucket: bucket, s3Key: key, s3ObjectVersion: objectVersion)
             }
             request = Lambda.CreateFunctionRequest(
                 architectures: [Self.lambdaArchitecture(from: architecture)],
@@ -186,6 +188,7 @@ extension Deployer {
     ///   - zipData: ZIP archive data for direct upload.
     ///   - bucket: The S3 bucket of the deployment package.
     ///   - key: The S3 key of the deployment package.
+    ///   - objectVersion: The version of the staged S3 object to deploy, when the bucket is versioned.
     ///   - imageUri: An ECR image reference (`<repo>@<digest>`) for an Image function.
     ///   - lambdaClient: The Lambda client to use for the API call.
     ///   - verbose: Whether to emit verbose progress output.
@@ -196,6 +199,7 @@ extension Deployer {
         zipData: Data? = nil,
         bucket: String? = nil,
         key: String? = nil,
+        objectVersion: String? = nil,
         imageUri: String? = nil,
         using lambdaClient: Lambda,
         verbose: Bool
@@ -221,7 +225,12 @@ extension Deployer {
         } else if let zipData {
             request = Lambda.UpdateFunctionCodeRequest(functionName: name, zipFile: .data(zipData))
         } else {
-            request = Lambda.UpdateFunctionCodeRequest(functionName: name, s3Bucket: bucket, s3Key: key)
+            request = Lambda.UpdateFunctionCodeRequest(
+                functionName: name,
+                s3Bucket: bucket,
+                s3Key: key,
+                s3ObjectVersion: objectVersion
+            )
         }
 
         do {
