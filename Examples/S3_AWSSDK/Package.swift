@@ -15,7 +15,7 @@ let package = Package(
         .package(url: "https://github.com/awslabs/swift-aws-lambda-runtime.git", from: "3.0.0"),
 
         .package(url: "https://github.com/awslabs/swift-aws-lambda-events.git", from: "1.0.0"),
-        .package(url: "https://github.com/awslabs/aws-sdk-swift", from: "1.0.0"),
+        .package(url: "https://github.com/awslabs/aws-sdk-swift", from: "1.8.44"),
     ],
     targets: [
         .executableTarget(
