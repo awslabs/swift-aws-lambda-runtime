@@ -33,6 +33,7 @@ enum DeployerErrors: Error, CustomStringConvertible {
     case imageManifestNotAnIndex
     case packageTypeMismatch(functionName: String, existing: String, requested: String)
     case architectureMismatch(functionName: String, requested: String, built: String)
+    case deploymentBucketNotOwned(bucket: String, expectedOwner: String)
 
     var description: String {
         switch self {
@@ -84,6 +85,11 @@ enum DeployerErrors: Error, CustomStringConvertible {
                 Suggested action: either drop --architecture to deploy what was built ('\(built)'), \
                 or rebuild for '\(requested)':
                     swift package --allow-network-connections docker lambda-build --architecture \(requested)
+                """
+        case .deploymentBucketNotOwned(let bucket, let expectedOwner):
+            return """
+                the S3 deployment bucket '\(bucket)' exists but is not owned by account \(expectedOwner), \
+                or this account is not allowed to access it.
                 """
         }
     }

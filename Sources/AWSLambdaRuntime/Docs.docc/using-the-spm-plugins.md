@@ -270,7 +270,10 @@ invoke time). See [lambda-deploy](#lambda-deploy).
 `lambda-deploy` deploys the ZIP or OCI archive produced by `lambda-build` to AWS.
 It manages the full IAM role lifecycle, automatically creating a role with the
 `AWSLambdaBasicExecutionRole` policy when you don't provide an existing one. It
-also stages large archives (over 50 MB) through S3.
+also stages large archives (over 50 MB) through S3, in a bucket named
+`swift-aws-lambda-runtime-<region>-<account-id>`. That bucket must be owned by the
+account you deploy with: the plugin checks the owner on every S3 request and stops
+the deployment if the bucket belongs to another account.
 
 > Tip: For a step-by-step walkthrough, including how credentials are resolved,
 > see <doc:deploying-with-the-plugin>.
