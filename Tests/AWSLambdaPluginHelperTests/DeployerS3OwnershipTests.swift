@@ -67,13 +67,26 @@ final class RecordingHTTPClient: AWSHTTPClient {
     }
 }
 
+/// Runs `body` with a client backed by `httpClient`, shutting the client down even if `body` throws.
 @available(LambdaSwift 2.0, *)
-private func makeClient(_ httpClient: RecordingHTTPClient) -> AWSClient {
-    AWSClient(
+@discardableResult
+private func withClient<Value>(
+    _ httpClient: RecordingHTTPClient,
+    _ body: (AWSClient) async throws -> Value
+) async throws -> Value {
+    let client = AWSClient(
         credentialProvider: .static(accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret"),
         retryPolicy: .noRetry,
         httpClient: httpClient
     )
+    do {
+        let value = try await body(client)
+        try await client.shutdown()
+        return value
+    } catch {
+        try await client.shutdown()
+        throw error
+    }
 }
 
 private let callerAccount = "111122223333"
@@ -89,17 +102,16 @@ struct DeployerS3OwnershipTests {
     @Test("HeadBucket sends the caller's account as the expected bucket owner")
     func headBucketSendsExpectedOwner() async throws {
         let http = RecordingHTTPClient { _, _ in AWSHTTPResponse(status: .ok, headers: [:]) }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        try await Deployer().ensureBucketExists(
-            bucket: bucketName,
-            expectedOwner: callerAccount,
-            region: .uswest2,
-            using: s3,
-            verbose: false
-        )
-        try await client.shutdown()
+        try await withClient(http) { client in
+            try await Deployer().ensureBucketExists(
+                bucket: bucketName,
+                expectedOwner: callerAccount,
+                region: .uswest2,
+                using: S3(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         let requests = http.requests
         #expect(requests.count == 1)
@@ -112,24 +124,23 @@ struct DeployerS3OwnershipTests {
     func bucketOwnedByAnotherAccountIsRejected() async throws {
         // S3 answers 403 to HeadBucket when ExpectedBucketOwner does not match the actual owner.
         let http = RecordingHTTPClient { _, _ in AWSHTTPResponse(status: .forbidden, headers: [:]) }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        await #expect {
-            try await Deployer().ensureBucketExists(
-                bucket: bucketName,
-                expectedOwner: callerAccount,
-                region: .uswest2,
-                using: s3,
-                verbose: false
-            )
-        } throws: { error in
-            guard case DeployerErrors.deploymentBucketNotOwned(let bucket, let owner) = error else {
-                return false
+        try await withClient(http) { client in
+            await #expect {
+                try await Deployer().ensureBucketExists(
+                    bucket: bucketName,
+                    expectedOwner: callerAccount,
+                    region: .uswest2,
+                    using: S3(client: client, region: .uswest2),
+                    verbose: false
+                )
+            } throws: { error in
+                guard case DeployerErrors.deploymentBucketNotOwned(let bucket, let owner) = error else {
+                    return false
+                }
+                return bucket == bucketName && owner == callerAccount
             }
-            return bucket == bucketName && owner == callerAccount
         }
-        try await client.shutdown()
 
         let requests = http.requests
         #expect(requests.count == 1, "only HeadBucket may be sent; no CreateBucket or PutObject")
@@ -144,17 +155,16 @@ struct DeployerS3OwnershipTests {
                 ? AWSHTTPResponse(status: .notFound, headers: [:])
                 : AWSHTTPResponse(status: .ok, headers: [:])
         }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        try await Deployer().ensureBucketExists(
-            bucket: bucketName,
-            expectedOwner: callerAccount,
-            region: .uswest2,
-            using: s3,
-            verbose: false
-        )
-        try await client.shutdown()
+        try await withClient(http) { client in
+            try await Deployer().ensureBucketExists(
+                bucket: bucketName,
+                expectedOwner: callerAccount,
+                region: .uswest2,
+                using: S3(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         let methods = http.requests.map(\.method)
         #expect(methods == [.HEAD, .PUT])
@@ -164,19 +174,18 @@ struct DeployerS3OwnershipTests {
     @Test("Other HeadBucket failures are not mistaken for a missing bucket")
     func otherFailuresArePropagated() async throws {
         let http = RecordingHTTPClient { _, _ in AWSHTTPResponse(status: .internalServerError, headers: [:]) }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        await #expect(throws: (any Error).self) {
-            try await Deployer().ensureBucketExists(
-                bucket: bucketName,
-                expectedOwner: callerAccount,
-                region: .uswest2,
-                using: s3,
-                verbose: false
-            )
+        try await withClient(http) { client in
+            await #expect(throws: (any Error).self) {
+                try await Deployer().ensureBucketExists(
+                    bucket: bucketName,
+                    expectedOwner: callerAccount,
+                    region: .uswest2,
+                    using: S3(client: client, region: .uswest2),
+                    verbose: false
+                )
+            }
         }
-        try await client.shutdown()
 
         #expect(http.requests.map(\.method) == [.HEAD], "no CreateBucket after a non-404 failure")
     }
@@ -187,18 +196,17 @@ struct DeployerS3OwnershipTests {
         let http = RecordingHTTPClient { _, _ in
             AWSHTTPResponse(status: .ok, headers: ["x-amz-version-id": "v-123"])
         }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        let version = try await Deployer().uploadToS3(
-            bucket: bucketName,
-            key: "MyFunction/MyFunction.zip",
-            data: Data("zip".utf8),
-            expectedOwner: callerAccount,
-            using: s3,
-            verbose: false
-        )
-        try await client.shutdown()
+        let version = try await withClient(http) { client in
+            try await Deployer().uploadToS3(
+                bucket: bucketName,
+                key: "MyFunction/MyFunction.zip",
+                data: Data("zip".utf8),
+                expectedOwner: callerAccount,
+                using: S3(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         #expect(version == "v-123")
         let request = try #require(http.requests.first)
@@ -210,37 +218,35 @@ struct DeployerS3OwnershipTests {
     @Test("PutObject to a bucket owned by another account fails")
     func putObjectToForeignBucketFails() async throws {
         let http = RecordingHTTPClient { _, _ in AWSHTTPResponse(status: .forbidden, headers: [:]) }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        await #expect(throws: (any Error).self) {
-            try await Deployer().uploadToS3(
-                bucket: bucketName,
-                key: "MyFunction/MyFunction.zip",
-                data: Data("zip".utf8),
-                expectedOwner: callerAccount,
-                using: s3,
-                verbose: false
-            )
+        try await withClient(http) { client in
+            await #expect(throws: (any Error).self) {
+                try await Deployer().uploadToS3(
+                    bucket: bucketName,
+                    key: "MyFunction/MyFunction.zip",
+                    data: Data("zip".utf8),
+                    expectedOwner: callerAccount,
+                    using: S3(client: client, region: .uswest2),
+                    verbose: false
+                )
+            }
         }
-        try await client.shutdown()
     }
 
     @available(LambdaSwift 2.0, *)
     @Test("DeleteObject sends the expected bucket owner")
     func deleteObjectSendsExpectedOwner() async throws {
         let http = RecordingHTTPClient { _, _ in AWSHTTPResponse(status: .noContent, headers: [:]) }
-        let client = makeClient(http)
-        let s3 = S3(client: client, region: .uswest2)
 
-        try await Deployer().deleteFromS3(
-            bucket: bucketName,
-            key: "MyFunction/MyFunction.zip",
-            expectedOwner: callerAccount,
-            using: s3,
-            verbose: false
-        )
-        try await client.shutdown()
+        try await withClient(http) { client in
+            try await Deployer().deleteFromS3(
+                bucket: bucketName,
+                key: "MyFunction/MyFunction.zip",
+                expectedOwner: callerAccount,
+                using: S3(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         let request = try #require(http.requests.first)
         #expect(request.method == .DELETE)
@@ -267,18 +273,17 @@ struct DeployerS3ObjectVersionTests {
         let http = RecordingHTTPClient { _, _ in
             AWSHTTPResponse(status: .ok, headers: ["Content-Type": "application/json"], body: .init(string: "{}"))
         }
-        let client = makeClient(http)
-        let lambda = Lambda(client: client, region: .uswest2)
 
-        try await Deployer().updateFunctionCode(
-            name: "MyFunction",
-            bucket: bucketName,
-            key: "MyFunction/MyFunction.zip",
-            objectVersion: "v-123",
-            using: lambda,
-            verbose: false
-        )
-        try await client.shutdown()
+        try await withClient(http) { client in
+            try await Deployer().updateFunctionCode(
+                name: "MyFunction",
+                bucket: bucketName,
+                key: "MyFunction/MyFunction.zip",
+                objectVersion: "v-123",
+                using: Lambda(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         let request = try #require(http.requests.first)
         #expect(request.body.contains("\"S3ObjectVersion\":\"v-123\""))
@@ -291,20 +296,19 @@ struct DeployerS3ObjectVersionTests {
         let http = RecordingHTTPClient { _, _ in
             AWSHTTPResponse(status: .created, headers: ["Content-Type": "application/json"], body: .init(string: "{}"))
         }
-        let client = makeClient(http)
-        let lambda = Lambda(client: client, region: .uswest2)
 
-        try await Deployer().createFunction(
-            name: "MyFunction",
-            architecture: .arm64,
-            role: "arn:aws:iam::111122223333:role/MyFunction-role",
-            bucket: bucketName,
-            key: "MyFunction/MyFunction.zip",
-            objectVersion: "v-123",
-            using: lambda,
-            verbose: false
-        )
-        try await client.shutdown()
+        try await withClient(http) { client in
+            try await Deployer().createFunction(
+                name: "MyFunction",
+                architecture: .arm64,
+                role: "arn:aws:iam::111122223333:role/MyFunction-role",
+                bucket: bucketName,
+                key: "MyFunction/MyFunction.zip",
+                objectVersion: "v-123",
+                using: Lambda(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         let request = try #require(http.requests.first)
         #expect(request.body.contains("\"S3ObjectVersion\":\"v-123\""))
@@ -316,17 +320,16 @@ struct DeployerS3ObjectVersionTests {
         let http = RecordingHTTPClient { _, _ in
             AWSHTTPResponse(status: .ok, headers: ["Content-Type": "application/json"], body: .init(string: "{}"))
         }
-        let client = makeClient(http)
-        let lambda = Lambda(client: client, region: .uswest2)
 
-        try await Deployer().updateFunctionCode(
-            name: "MyFunction",
-            bucket: bucketName,
-            key: "MyFunction/MyFunction.zip",
-            using: lambda,
-            verbose: false
-        )
-        try await client.shutdown()
+        try await withClient(http) { client in
+            try await Deployer().updateFunctionCode(
+                name: "MyFunction",
+                bucket: bucketName,
+                key: "MyFunction/MyFunction.zip",
+                using: Lambda(client: client, region: .uswest2),
+                verbose: false
+            )
+        }
 
         let request = try #require(http.requests.first)
         #expect(!request.body.contains("S3ObjectVersion"))
