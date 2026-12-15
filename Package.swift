@@ -70,7 +70,7 @@ let package = Package(
         .package(url: "https://github.com/apple/swift-log.git", from: "1.14.0"),
         .package(url: "https://github.com/apple/swift-collections.git", from: "1.6.0"),
         .package(url: "https://github.com/swift-server/swift-service-lifecycle.git", from: "2.11.0"),
-        .package(url: "https://github.com/soto-project/soto-core.git", from: "7.14.0"),
+        .package(url: "https://github.com/soto-project/soto-core.git", from: "7.18.1"),
     ],
     targets: [
         .target(
